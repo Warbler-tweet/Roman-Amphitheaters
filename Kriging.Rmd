@@ -1,0 +1,259 @@
+Indicator kriging is used to explicitly model the spatial autocorrelation of each chronological period before making a prediction. Here we do not use the inverse distance-weighted k-nearest neighbours model. We predict the unknown amphitheaters using kriging. \newline
+We predicting categorical variables so we create six indicator variables, one for each period. 
+
+```{r}
+
+amph_ind <- amph_sf %>%
+  filter(chronogroup != "imperial",
+    !is.na(period),
+    period != "NA"
+    ) %>%
+  mutate(
+    late_republic = as.integer(
+      period == "Late Republic"
+    ),
+    early_empire = as.integer(
+      period == "Early Empire"
+    ),
+    flavian_trajanic = as.integer(
+      period == "Flavian-Trajanic"
+    ),
+    hadrianic_antonine = as.integer(
+      period == "Hadrianic-Antonine"
+    ),
+    severan_third = as.integer(
+      period == "Severan-Third Century"
+    ),
+    fourth_century = as.integer(
+      period == "Fourth Century"
+    )
+  )
+```
+
+Calculate the empirical indicator variograms for each period.
+
+```{r}
+# these are the indicator names stored in the dataset
+periods <- c(
+  "late_republic",
+  "early_empire",
+  "flavian_trajanic",
+  "hadrianic_antonine",
+  "severan_third",
+  "fourth_century"
+)
+# using the lapply method for separate calculations
+indicator.variograms <- lapply(
+  periods,
+  function(p) {
+
+    v <- variogram(
+      # this is the model which contains no explanatory variables
+      as.formula(paste(p, "~ 1")),
+      data = amph_ind,
+      # the approximate width for the roman region is 4400000
+      # to produce 11 distance intervals
+      cutoff = 2200000,
+      width = 200000
+    )
+
+    v$period <- p
+
+    return(v)
+  }
+)
+names(indicator.variograms) <- periods
+vario.all <- bind_rows(indicator.variograms)
+```
+
+Plot the empirical variograms.
+
+```{r}
+ggplot(vario.all, aes(x = dist / 1000, y = gamma)) +
+  geom_point(aes(size = np)) +
+  geom_line() +
+  facet_wrap(~ period) +
+  labs(
+    title = "Indicator Variograms of Roman Amphitheatres",
+    x = "Distance (km)",
+    y = "Indicator semivariance",
+    size = "Number of pairs"
+  ) +
+  theme_minimal()
+```
+
+Standardize the variograms to compare spatial autocorrelation among the six periods.
+
+```{r}
+indicator.sills <- data.frame(
+  period = periods,
+  p = sapply(
+    periods,
+    function(x) mean(amph_ind[[x]])
+  )
+) %>%
+  # because each indicator variable is Bernoulli, mean = p, variance = p*(1-p)
+  # p is the proportion of amphitheaters belonging to that period
+  mutate(sill = p * (1 - p))
+# normalize the semivariance by dividing empirical variance by expected variance
+vario.standardized <- vario.all %>%
+  left_join(indicator.sills, by = "period") %>%
+  filter(sill > 0) %>%
+  mutate(
+    gamma_std = gamma / sill
+  )
+```
+
+Plot the standardized variograms for each period.
+
+```{r}
+ggplot(
+  vario.standardized,
+  aes(x = dist / 1000, y = gamma_std,
+      colour = period)
+) +
+  geom_point() +
+  geom_line() +
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Standardized Indicator Variograms",
+    x = "Distance (km)",
+    y = "Standardized semivariance",
+    colour = "Chronological period"
+  ) +
+  theme_minimal()
+```
+Fit the theoretical variogram models.
+
+```{r warning=FALSE, message=FALSE}
+indicator.models <- lapply(
+  indicator.variograms,
+  function(v) {
+    fit.variogram(
+      v,
+      model = vgm(c("Sph", "Exp", "Gau"))
+    )
+  }
+)
+```
+
+Plot the fitted models.
+
+```{r}
+for (p in periods) {
+
+  print(
+    plot(
+      indicator.variograms[[p]],
+      indicator.models[[p]],
+      main = p
+    )
+  )
+
+}
+```
+
+Perform ordinary indicator kriging.
+
+```{r}
+# perform kriging six times
+indicator.kriged <- lapply(periods, function(p) {
+
+  krige(
+    as.formula(paste(p, "~ 1")),
+    locations = amph_ind,
+    newdata = amph_sf[unknown, ],
+    model = indicator.models[[p]]
+  )
+
+})
+
+names(indicator.kriged) <- periods
+```
+Construct the probability matrix and normalize the predictions.
+
+```{r}
+
+prob.matrix <- sapply(
+  indicator.kriged,
+  function(x) x$var1.pred
+)
+prob.matrix[prob.matrix < 0] <- 0
+prob.matrix[prob.matrix > 1] <- 1
+
+totals <- rowSums(prob.matrix)
+
+prob.matrix <- sweep(
+  prob.matrix,
+  1,
+  ifelse(totals > 0, totals, NA_real_),
+  "/"
+)
+```
+
+Assign the predicted construction period.
+
+```{r}
+period.labels <- c(
+  "Late Republic",
+  "Early Empire",
+  "Flavian-Trajanic",
+  "Hadrianic-Antonine",
+  "Severan-Third Century",
+  "Fourth Century"
+)
+```
+
+
+```{r}
+amph_sf$kriging_prediction <- NA_character_
+
+amph_sf$kriging_prediction[unknown] <- apply(
+  prob.matrix,
+  1,
+  function(x) {
+    if (anyNA(x)) return(NA_character_)
+    period.labels[which.max(x)]
+  }
+)
+
+amph_sf$kriging_confidence <- NA_real_
+
+amph_sf$kriging_confidence[unknown] <-  apply(
+  prob.matrix,
+  1,
+  max
+)
+```
+
+Plot the predictions.
+
+```{r}
+ggplot() +
+  geom_sf(
+    data = map,
+    fill = "lightgrey",
+    colour = "grey60"
+  ) +
+  geom_sf(
+    data = amph_sf %>% filter(!is.na(kriging_prediction)),
+    aes(colour = kriging_prediction),
+    size = 2.5
+  ) +
+
+  labs(
+    title = "Indicator Kriging of Imperial Amphitheatres",
+    colour = "Predicted period",
+    x = "Easting (m)",
+    y = "Northing (m)"
+  ) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  theme_minimal()
+```
+

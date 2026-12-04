@@ -1,0 +1,525 @@
+
+Organize the unknown predictions and confidence scores.
+
+```{r}
+imperial <- amph_sf %>%
+  filter(chronogroup == "imperial") %>%
+  mutate(ID = row_number())
+
+predictions <- imperial %>%
+  st_drop_geometry() %>%
+  transmute(
+    ID,
+    Euclidean = euclidean_prediction,
+    Roads = roads_prediction,
+    Surface = surface_prediction,
+    Metabolic = metabolic_prediction,
+    Kriging = kriging_prediction
+  )
+
+confidence <- imperial %>%
+  st_drop_geometry() %>%
+  transmute(
+    ID,
+    Euclidean = euclidean_confidence,
+    Roads = roads_confidence,
+    Surface = surface_confidence,
+    Metabolic = metabolic_confidence,
+    Kriging = kriging_confidence
+  )
+```
+
+Compute pairwise agreement between prediction methods.
+
+```{r}
+methods <- c(
+  "Euclidean", "Roads", "Surface",
+  "Metabolic", "Kriging"
+)
+
+# create a vector containing the names of the five methods
+agreement <- matrix(
+  NA_real_,
+  nrow = length(methods),
+  ncol = length(methods),
+  dimnames = list(methods, methods)
+)
+
+# calculate the % agreement between each method
+for (i in methods) {
+  for (j in methods) {
+
+    x <- as.character(predictions[[i]])
+    y <- as.character(predictions[[j]])
+
+    valid <- !is.na(x) & !is.na(y) &
+             x != "NA" & y != "NA"
+
+    if (any(valid)) {
+      agreement[i, j] <- 100 * mean(
+        x[valid] == y[valid]
+      )
+    }
+  }
+}
+
+round(agreement, 1)
+```
+Create a dataframe with the methods and paired agreement values.
+
+```{r}
+agreement.pairs <- as.data.frame(
+  as.table(agreement)
+) %>%
+  filter(as.vector(upper.tri(agreement))) %>%
+  mutate(
+    comparison = paste(Var1, Var2, sep = " - "),
+    comparison = reorder(comparison, Freq)
+  )
+```
+
+Plot pairwise agreement.
+
+```{r}
+ggplot(
+  agreement.pairs,
+  aes(x = Freq, y = comparison)
+) +
+  geom_segment(
+    aes(
+      x = 0,
+      xend = Freq,
+      yend = comparison
+    ),
+    color = "grey70"
+  ) +
+  geom_point(
+    size = 4,
+    color = "steelblue"
+  ) +
+  geom_text(
+    aes(label = paste0(round(Freq, 1), "%")),
+    hjust = -0.5,
+    size = 3.5
+  ) +
+  coord_cartesian(xlim = c(0, 110)) +
+  scale_x_continuous(
+    breaks = seq(0, 100, 20)
+  ) +
+  labs(
+    title = "Pairwise Agreement Between Prediction Methods",
+    x = "Agreement (%)",
+    y = NULL
+  ) +
+  theme_minimal()
+```
+
+Comparing prediction confidence between methods. However, kriging confidence scores are not directly equivalent to the other methods confidence scores.
+
+```{r}
+confidence.long <- confidence %>%
+  pivot_longer(
+    cols = -ID,
+    names_to = "method",
+    values_to = "confidence"
+  )
+
+confidence.summary <- confidence.long %>%
+  group_by(method) %>%
+  summarise(
+    n_predictions = sum(!is.na(confidence)),
+    mean_confidence = mean(confidence, na.rm = TRUE),
+    median_confidence = median(confidence, na.rm = TRUE),
+    sd_confidence = sd(confidence, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(mean_confidence))
+
+confidence.summary
+
+```
+
+plot the distribution of confidence scores.
+
+```{r}
+ggplot(
+  confidence.long,
+  aes(x = method, y = confidence, fill = method)
+) +
+  geom_violin(trim = TRUE, alpha = 0.6) +
+  geom_boxplot(width = 0.15, outlier.shape = NA) +
+  scale_y_continuous(
+    limits = c(0, 1),
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Distribution of Prediction Confidence",
+    x = "Prediction method",
+    y = "Confidence score"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+Calculate the chronological distributions, the proportion of unknown assigned to each period for each method.
+
+```{r}
+predictions.long <- predictions %>%
+  pivot_longer(
+    cols = -ID,
+    names_to = "method",
+    values_to = "period"
+  ) %>%
+  filter(!is.na(period), period != "NA")
+
+period.summary <- predictions.long %>%
+  count(method, period) %>%
+  group_by(method) %>%
+  mutate(percentage = 100 * n / sum(n)) %>%
+  ungroup()
+
+period.order <- c(
+  "Late Republic",
+  "Early Empire",
+  "Flavian-Trajanic",
+  "Hadrianic-Antonine",
+  "Severan-Third Century",
+  "Fourth Century"
+)
+
+period.summary$period <- factor(
+  period.summary$period,
+  levels = period.order
+)
+```
+
+Plot chronological distributions.
+
+```{r}
+ggplot(
+  period.summary,
+  aes(x = method, y = percentage, fill = period)
+) +
+  geom_col(color = "white") +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Chronological Distribution of Predictions",
+    x = "Prediction method",
+    y = "Percentage of classified amphitheatres",
+    fill = "Chronological period"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+Determine the most frequently predicted construction period for each amphitheater.
+
+```{r}
+consensus.function <- function(x) {
+
+  x <- x[!is.na(x) & x != "NA"]
+
+  if (length(x) == 0) {
+    return(NA_character_)
+  }
+
+  votes <- table(x)
+
+  if (sum(votes == max(votes)) > 1) {
+    return("Tie")
+  }
+
+  names(which.max(votes))
+}
+```
+
+Count the maximum number of votes.
+
+```{r}
+agreement.function <- function(x) {
+
+  x <- x[!is.na(x) & x != "NA"]
+
+  if (length(x) == 0) {
+    return(NA_real_)
+  }
+
+  max(table(x))
+}
+```
+
+Calculate the maximum number of agreeing methods for each amphitheater.
+
+```{r}
+prediction.matrix <- as.matrix(
+  predictions[, methods]
+)
+
+imperial$consensus_period <- apply(
+  prediction.matrix,
+  1,
+  consensus.function
+)
+
+imperial$agreement_count <- apply(
+  prediction.matrix,
+  1,
+  agreement.function
+)
+
+imperial$n_methods <- rowSums(
+  !is.na(prediction.matrix) &
+  prediction.matrix != "NA"
+)
+
+imperial$consensus_strength <-
+  imperial$agreement_count /
+  ifelse(imperial$n_methods > 0,
+         imperial$n_methods, NA_real_)
+```
+
+Plot the consensus classification.
+
+```{r}
+ggplot() +
+  geom_sf(
+    data = map,
+    fill = "lightgrey",
+    color = "grey50"
+  ) +
+  geom_sf(
+    data = imperial,
+    aes(
+      color = consensus_period,
+      size = agreement_count
+    )
+  ) +
+  scale_size_continuous(
+    range = c(1.5, 5),
+    limits = c(1, 5),
+    breaks = 1:5
+  ) +
+  coord_sf(crs = st_crs(3035), datum = NA) +
+  labs(
+    title = "Consensus Classification of Imperial Amphitheatres",
+    subtitle = "Comparison of five spatial prediction methods",
+    color = "Predicted period",
+    x = "Easting (m)",
+    y = "Northing (m)",
+    size = "Agreeing methods"
+  ) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  theme_minimal()
+```
+
+Calculate the Shannon entropy to measure disagreement among the prediction methods.
+
+```{r}
+entropy.function <- function(x) {
+
+  x <- x[!is.na(x) & x != "NA"]
+
+  if (length(x) < 2) {
+    return(NA_real_)
+  }
+
+  p <- prop.table(table(x))
+
+  H <- -sum(p * log(p))
+
+  H / log(length(x))
+}
+
+imperial$entropy <- apply(
+  prediction.matrix,
+  1,
+  entropy.function
+)
+```
+
+
+
+```{r}
+ggplot() +
+  geom_sf(
+    data = map,
+    fill = "lightgrey",
+    color = "grey50"
+  ) +
+  geom_sf(
+    data = imperial,
+    aes(color = entropy),
+    size = 3
+  ) +
+  scale_color_viridis_c(
+    direction = -1,
+    option = "plasma",
+    limits = c(0, 1)
+  ) +
+  coord_sf(crs = st_crs(3035), datum = NA) +
+  labs(
+    title = "Spatial Distribution of Prediction Disagreement",
+    x = "Easting (m)",
+    y = "Northing (m)",
+    color = "Entropy"
+  ) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  theme_minimal()
+```
+
+Calculate the average KNN confidence.
+
+```{r}
+imperial$mean_knn_confidence <- rowMeans(
+  confidence[, c(
+    "Euclidean",
+    "Roads",
+    "Surface",
+    "Metabolic"
+  )],
+  na.rm = TRUE
+)
+```
+
+Plot the average KNN confidence against entropy.
+
+```{r}
+ggplot(
+  st_drop_geometry(imperial),
+  aes(x = entropy, y = mean_knn_confidence)
+) +
+  geom_point(alpha = 0.7) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    title = "Prediction Confidence and Disagreement",
+    x = "Prediction entropy",
+    y = "Mean KNN confidence"
+  ) +
+  theme_minimal()
+```
+As disagreement increases, average KNN confidence decreases.\newline
+Conduct a Spearman correlation test.
+
+```{r}
+cor.test(
+  imperial$entropy,
+  imperial$mean_knn_confidence,
+  method = "spearman",
+  exact = FALSE
+)
+```
+Negative correlation shows amphitheaters with greater disagreement between prediction methods tend to have lower KNN confidence.\newline
+Summarize consensus results.
+
+
+```{r}
+amph_sf$consensus_period <- NA_character_
+amph_sf$consensus_strength <- NA_real_
+amph_sf$prediction_entropy <- NA_real_
+amph_sf$agreement_count <- NA_real_
+
+amph_sf$consensus_period[unknown] <-
+  imperial$consensus_period
+
+amph_sf$consensus_strength[unknown] <-
+  imperial$consensus_strength
+
+amph_sf$prediction_entropy[unknown] <-
+  imperial$entropy
+
+amph_sf$agreement_count[unknown] <-
+  imperial$agreement_count
+```
+
+Summarize results by agreement count.
+
+```{r}
+consensus.summary <- imperial %>%
+  st_drop_geometry() %>%
+  filter(n_methods == 5) %>%
+  group_by(agreement_count) %>%
+  summarise(
+    n = n(),
+    mean_confidence = mean(mean_knn_confidence, na.rm = TRUE),
+    mean_entropy = mean(entropy, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    percentage = 100 * n / sum(n),
+    agreement = agreement_count / 5
+  ) %>%
+  arrange(desc(agreement_count))
+
+consensus.summary
+```
+Summarize consensus by chronological period.
+
+```{r}
+consensus.period.summary <- imperial %>%
+  st_drop_geometry() %>%
+  filter(n_methods == 5) %>%
+  group_by(consensus_period) %>%
+  summarise(
+    n = n(),
+    unanimous = sum(agreement_count == 5),
+    strong = sum(agreement_count == 4),
+    majority = sum(agreement_count == 3),
+    weak = sum(agreement_count <= 2),
+    mean_agreement = mean(consensus_strength),
+    mean_confidence = mean(mean_knn_confidence, na.rm = TRUE),
+    mean_entropy = mean(entropy, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(n))
+
+consensus.period.summary
+```
+Evaluate the indicator kriging method.
+
+```{r}
+kriging.disagreement <- amph_sf %>%
+  filter(
+    chronogroup == "imperial",
+    !is.na(kriging_prediction),
+    !is.na(consensus_period),
+    consensus_period != "Tie",
+    kriging_prediction != consensus_period
+  )
+```
+
+Compare kriging confidence for both agreement on prediction and disagreement on prediction.
+
+```{r}
+kriging.agreement <- amph_sf %>%
+  st_drop_geometry() %>%
+  filter(
+    chronogroup == "imperial",
+    !is.na(kriging_prediction),
+    !is.na(consensus_period),
+    consensus_period != "Tie"
+  ) %>%
+  mutate(
+    agreement = if_else(
+      kriging_prediction == consensus_period,
+      "Agree", "Disagree"
+    )
+  ) %>%
+  group_by(agreement) %>%
+  summarise(
+    n = n(),
+    mean_confidence = mean(kriging_confidence, na.rm = TRUE),
+    median_confidence = median(kriging_confidence, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(percentage = 100 * n / sum(n))
+
+kriging.agreement
+```
+
+
+

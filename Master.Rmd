@@ -1,0 +1,168 @@
+---
+title: "Understanding Roman Amphitheatres"
+subtitle: "A Look at Construction Through Time"
+
+author:
+  - name: "Group 3"
+  - name: Sam Alderson - 400466217 
+  - name: Henry Chen - 400322989 
+  - name: Anica Choi - 400582764 
+  - name: Ami Dallaway - 400439987 
+  - name: Katherine Knigavko - 400479700
+  - name: Jasmin Pinnock - 400519639 
+  - name: Julia Tarasiuk - 400470245
+
+subject: "ENVSOCTY 4GA3 - Applied Spatial Statistics"
+date: "`r format(Sys.time(), '%d %B %Y')`"
+
+output:
+  pdf_document:
+    template: exercise-template.tex
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    fig_caption: true
+    latex_engine: xelatex
+    
+fontsize: 11pt
+geometry: margin=0.8in
+linestretch: 1.15
+documentclass: article
+papersize: letter
+mainfont: "Times New Roman"
+always_allow_html: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE,
+                      warning = FALSE,
+                      message = FALSE,
+                      fig.align='center',
+                      out.width = "0.8\\linewidth")
+```
+
+\newpage
+# Introduction
+```{r child = "Introduction.Rmd"}
+
+```
+
+\newpage
+# Background
+```{r child = "Background.Rmd"}
+
+```
+
+\newpage
+# Study Area
+```{r child = "StudyArea.Rmd"}
+
+```
+
+\newpage
+# Data
+## Sources
+```{r child = "Data.Rmd"}
+
+```
+
+
+\newpage
+## Data Preparation
+```{r child = "Data_Preparation.Rmd"}
+
+```
+
+\newpage
+## Data Discussion
+```{r child = "Data_Preparation_Discussion.Rmd"}
+
+```
+
+\newpage
+# Methods
+## Procedures
+```{r child = "Methods.Rmd"}
+
+```
+
+\newpage
+## Euclidean Distance
+```{r child = "Euclidean.Rmd"}
+
+```
+
+\newpage
+## Euclidean Results
+```{r child = "Euclidean_Discussion.Rmd"}
+
+```
+
+\newpage
+## Distance by Roads
+```{r child = "Roads.Rmd"}
+
+```
+
+\newpage
+## Roads Results
+```{r child = "Roads_Discussion.Rmd"}
+
+```
+
+\newpage
+## Surface Distance
+```{r child = "Surface.Rmd"}
+
+```
+
+\newpage
+## Surface Results
+```{r child = "Surface_Discussion.Rmd"}
+
+```
+
+\newpage
+## Metabolic Distance
+```{r child = "Metabolic.Rmd"}
+
+```
+
+\newpage
+## Metabolic Results
+```{r child = "Metabolic_Discussion.Rmd"}
+
+```
+
+\newpage
+## Kriging
+```{r child = "Kriging.Rmd"}
+
+```
+
+\newpage
+## Kriging Results
+```{r child = "Kriging_Discussion.Rmd"}
+
+```
+
+\newpage
+# Analysis
+## Collective Results
+```{r child = "Analysis.Rmd"}
+
+```
+
+\newpage
+## Interpretation
+```{r child = "Interpretation.Rmd"}
+
+```
+
+\newpage
+# Conclusion
+```{r child = "Conclusion.Rmd"}
+
+```
+
+

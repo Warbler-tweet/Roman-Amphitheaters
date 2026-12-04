@@ -1,0 +1,259 @@
+Load the libraries used in the project
+```{r message=FALSE, warning=FALSE}
+library(spatstat)      # Spatial Point Pattern Analysis, Model-Fitting, Simulation, Tests
+library(dplyr)         # for extra coding capabilities
+library(sf)            # for simple features data 
+library(terra)         # for raster data
+library(tidyverse)     # 
+library(rnaturalearth) # for maps of European countries
+library(ggplot2)       # for graphs and plots
+library(tidyterra)     # for plotting raster
+library(gdistance)     # for calculating distances 
+library(gstat)         #
+library(geodata)       # 
+library(sfnetworks)    # for creating a road network
+library(tidygraph)     # for analyzing road network
+library(igraph)        # for road network
+library(patchwork)     # for combining plots
+library(gridExtra)     # for combining tables
+```
+
+read the CSV file with amphitheater coordinates and chronological groups 
+```{r message=FALSE, warning=FALSE}
+# read the CSV with the amphitheater locations and chronological groups
+amph <- read.csv(
+      file = "roman-amphitheaters.csv",
+      header = TRUE,        # First row contains column names
+      sep = ",",            # Standard CSV delimiter
+      stringsAsFactors = FALSE, # Keep strings as characters
+      na.strings = c("", "NA"), # Treat empty strings and "NA" as missing
+      fileEncoding = "UTF-8"    # Handle encoding issues
+    )
+```
+
+Create six periods from the 18 chronological groups in the dataset. 
+
+```{r message=FALSE, warning=FALSE}
+# The chronological groups are sorted alphabetically
+chronodata <- data.frame(chronogroup = sort(unique(amph$chronogroup)))
+# augustan
+# caesarean
+# first-century
+# flavian
+# fourth-century
+# hadrianic
+# imperial
+# julio-claudian
+# late-first-century
+# late-first-early-second-century
+# late-second-century
+# neronian
+# post-severan
+# republican
+# second-century
+# severan
+# third-century
+# trajanic
+# we enter the sequential ordering (Imperial is listed last)
+chronodata$chronoorder <- c(3,2,7,6,17,11,18,4,8,9,13,5,16,1,12,14,15,10)
+# we enter the start year
+chronodata$startyear <- c(-27,-49,1,69,300,117,-70,-27,80,75,150,54,235,-70,100,193,200,98)
+# we enter the end year
+chronodata$endyear <- c(14,-44,99,96,350,138,350,68,99,125,199,68,280,-31,199,235,299,117)
+# we compute the midpoint and duration
+chronodata <- chronodata %>% mutate(
+  midpoint = (startyear + endyear)/2,
+  duration = endyear - startyear)
+
+chronodata <- chronodata %>%
+  mutate(
+    period = case_when(
+      # do not assign imperial group to a period
+      chronogroup == "imperial" ~ NA_character_,
+      # republican, caesarean
+      midpoint < -27 ~ "Late Republic",
+      # augustan, julio-claudian, first-century, neronian
+      midpoint < 69 ~ "Early Empire",
+      # flavian, late-first-century, late-first-early-second-century
+      midpoint < 117 ~ "Flavian-Trajanic",
+      # hadrianic, imperial, second-century, late-second-century
+      midpoint < 193 ~ "Hadrianic-Antonine",
+      # severan, third-century, post-severan
+      midpoint < 300 ~ "Severan-Third Century",
+      # fourth-century
+      midpoint <= 400 ~ "Fourth Century",
+    )
+  )
+# join the new chronological groups to the amph dataset
+amph <- left_join(amph, chronodata, by = "chronogroup")
+```
+
+Create a simple features object for the amphitheater locations.
+
+```{r message=FALSE, warning=FALSE}
+amph_sf <- st_as_sf(
+  amph,
+  coords = c("longitude", "latitude"),
+  crs = 4326,
+  remove = FALSE
+)
+amph_sf <- amph_sf %>% st_transform(3035)
+```
+
+Create some objects commonly used throughout the project.
+
+```{r message=FALSE, warning=FALSE}
+# returns the locations of non-imperial amphitheaters
+not_imperial <- which(
+  amph_sf$chronogroup != "imperial" &
+  !is.na(amph_sf$period) &
+  amph_sf$period != "NA"
+)
+# returns the periods assigned to each non-imperial amphitheater
+amph_sf2 <- amph_sf[not_imperial, ]
+chronogroups <- as.character(amph_sf2$period)
+
+# removes NA values from the list
+known <- which(
+  !is.na(chronogroups) & chronogroups != "NA"
+)
+known_groups <- chronogroups[known]
+
+# create a matrix which indicates whether amphitheaters have the same period
+same_group <- outer(known_groups, known_groups, "==")
+
+# returns the location of all imperial amphitheaters
+unknown <- which(
+  amph_sf$chronogroup == "imperial"
+)
+```
+
+This function predicts the period of an amphitheater based on the
+inverse distance-weighted k-nearest neighbours. It assmes that amphitheaters
+closer together are more likely to belong to the same period.
+It is applied to the Euclidean, Roads, Surface, and Metabolic distance metrics.
+
+```{r message=FALSE, warning=FALSE}
+# inputs:
+# vector of distances, vector of known periods corresponding to those distances
+# the number of neighbours considererd, the alpha for diminishing weights
+predict_period <- function(d, groups, k = 5, alpha = 2) {
+  # which observations are valid
+  valid <- which(is.finite(d) & !is.na(groups))
+
+  if (length(valid) == 0) {
+    return(data.frame(
+      predicted = NA_character_,
+      confidence = NA_real_
+    ))
+  }
+  # select the k-nearest neighbours
+  nearest <- head(valid[order(d[valid])], k)
+  # calculate inverse distance weights
+  weights <- 1 / pmax(d[nearest], 0.01)^alpha
+  # sum the weights
+  scores <- tapply(
+    weights,
+    groups[nearest],
+    sum
+  )
+  # normalize the scores
+  scores <- scores / sum(scores)
+  # record the period and confidence scores
+  data.frame(
+    predicted = names(which.max(scores)),
+    confidence = max(scores)
+  )
+}
+```
+
+Create a map of the common day countries which were part of the roman empire.
+
+```{r message=FALSE, warning=FALSE}
+sf_use_s2(FALSE)
+bbox <- st_bbox(c(
+  xmin = -13,
+  xmax = 45,
+  ymin = 25,
+  ymax = 60
+), crs = st_crs(4326))
+map <- ne_countries(continent = c("Europe","Africa","Asia"), returnclass = "sf")
+map <- map %>% st_crop(bbox) %>% st_transform(3035)
+study_sf <- map %>% st_union()
+study_vector <- terra::vect(study_sf)
+```
+
+Load the elevation raster. Crop and mask the values to the area of the 
+roman empire.
+
+```{r message=FALSE, warning=FALSE}
+dem <- rast("Roman_Empire_COP90_3035_projected_FACT100.tif")
+dem_crop <- dem %>% crop(study_vector) 
+dem_study <- dem_crop %>% mask(study_vector)
+```
+
+Plot of the raster, the study area, and the amphitheaters.
+
+```{r message=FALSE, warning=FALSE}
+ggplot() +
+  geom_spatraster(data = dem_study) +
+  geom_sf(data = map, fill = NA, color = "White") +
+  geom_sf(data = amph_sf, color = "White", size = 1.5) +
+  scale_fill_gradientn(colours = terrain.colors(100)) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  labs(fill = "Elevation (m)") +
+  labs(
+    x = "Easting (m)",
+    y = "Northing (m)",
+    title = "Modern Countries with Elevation and Amphitheater Point Pattern"
+  ) +
+  theme_minimal()
+```
+
+Read the roads and empire data sets.
+
+```{r message=FALSE, warning=FALSE}
+roads <- st_read("roads.ndjson", quiet = TRUE) %>% st_transform(3035)
+empire <- st_read("empire.geojson", quiet = TRUE) %>% st_transform(3035)
+```
+
+Plot the map with the empire, roads, and amphitheaters.
+
+```{r message=FALSE, warning=FALSE}
+ggplot() +
+  geom_sf(
+    data = map,
+    fill = "lightgrey",
+    color = "grey50"
+  ) +
+  geom_sf(
+    data = empire,
+    aes(fill = Title),
+    color = "grey30",
+    linewidth = 0.3,
+    alpha = 0.5
+  ) +
+  geom_sf(
+    data = roads,
+    aes(color = type),
+    linewidth = 0.3
+  ) +
+  geom_sf(
+    data = amph_sf,
+    color = "black",
+    size = 1.5
+  ) +
+  scale_fill_viridis_d(option = "turbo") +
+  coord_sf(crs = st_crs(3035), datum = st_crs(3035)) +
+  theme_minimal() +
+  theme(legend.position = "none") +
+  labs(
+    x = "Easting (m)",
+    y = "Northing (m)",
+    title = "Roman Regions, Roads-Seaways and Amphitheatre Distribution"
+  )
+```
+

@@ -1,0 +1,264 @@
+Metabolic distances between amphitheaters are computed and analysed 
+to see if amphitheaters of the same period are geographically closer than
+those of different periods.
+
+Calculate the slope between adjacent raster cells by dividing vertical elevation by horizontal distance.
+Restrict the slope values to 40% for the metabolic cost function to calculate properly.
+
+```{r}
+slope = dv/dh
+slope.adj <- pmax(-0.4, pmin(0.4, slope))
+```
+
+The metabolic cost function is a fifth degree polynomial developed by Minetti et al. (2002). 
+
+```{r}
+metabolic.cost <- function(s) {
+   280.5 * s^5 -
+    58.7 * s^4 -
+    76.8 * s^3 +
+    51.9 * s^2 +
+    19.6 * s +
+    2.5
+}
+```
+
+Assume a body mass of 50 KG. Construct the transition matrix representing connectivity with values inverse to their energy in KJ.
+
+```{r}
+body.mass <- 50
+
+energy.kj <- (
+  metabolic.cost(slope.adj) *
+  distance.km *
+  body.mass
+) 
+
+energy.tr <- transition(
+  dem_study_r,
+  transitionFunction = function(x) 1,
+  directions = 8,
+  symm = FALSE
+)
+
+energy.tr[adj] <- 1 / pmax(energy.kj, 0.000001)
+```
+
+Compute the least cost metabolic distances between connected cells. Use the average of the costs in both directions to obtain a symmetric matrix. 
+
+```{r}
+metabolic_distances <- costDistance(
+  energy.tr,
+  amph_coordinates,
+  amph_coordinates
+)
+# create symmetric matrix 
+metabolic_symmetric <- (
+  metabolic_distances +
+  t(metabolic_distances)
+) / 2
+```
+
+Compare the metabolic distances to the euclidean distances.
+
+```{r}
+plot(
+  euclidean_distances[upper.tri(euclidean_distances)],
+  metabolic_symmetric[upper.tri(metabolic_symmetric)],
+  xlab = "Euclidean distance (km)",
+  ylab = "Least-cost metabolic distance (kj)",
+  pch = 19
+)
+
+abline(a = 0, b = 125, col = "red", lwd = 2)
+```
+
+Build dataset for metabolic distances between each pair of amphitheaters. Create identifier for same and different chronological groups. Compute the summary statistics for mean and median hours between amphitheaters of same group and different group.
+
+```{r}
+pairs_metabolic <- which(
+  upper.tri(metabolic_symmetric),
+  arr.ind = TRUE
+)
+
+metabolic_symmetric_df <- data.frame(
+  amph1 = pairs_metabolic[, 1],
+  amph2 = pairs_metabolic[, 2],
+  metabolic_symmetric = metabolic_symmetric[pairs_metabolic],
+  chrono1 = chronogroups[pairs_metabolic[, 1]],
+  chrono2 = chronogroups[pairs_metabolic[, 2]]
+)
+
+metabolic_symmetric_df <- metabolic_symmetric_df %>%
+  filter(
+    is.finite(metabolic_symmetric),
+    !is.na(chrono1),
+    !is.na(chrono2)
+  )
+
+metabolic_symmetric_df <- metabolic_symmetric_df %>%
+  mutate(
+    same_group = if_else(
+      chrono1 == chrono2,
+      "Same chrono group",
+      "Different chrono groups"
+    )
+  )
+
+metabolic_symmetric_df %>%
+  group_by(same_group) %>%
+  summarise(
+    n = n(),
+    mean_energy = mean(metabolic_symmetric),
+    median_energy = median(metabolic_symmetric),
+    sd_energy = sd(metabolic_symmetric)
+  )
+
+```
+
+Plot the summary statistics.
+
+```{r}
+ggplot(metabolic_symmetric_df,
+       aes(x = same_group,
+           y = metabolic_symmetric,
+           fill = same_group)) +
+  geom_boxplot() +
+  labs(
+    x = "Chronological relationship",
+    y = "Surface travel distances (km)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+Since the dataset contains pairwise travel times, the observations are not statistically independent. We use a permutation test to determine if average metabolic distances are statistically significant between amphitheaters of different chronological periods.
+
+```{r}
+set.seed(123)
+metabolic_symmetric2 <- metabolic_symmetric[not_imperial, not_imperial, drop = FALSE]
+
+# Identify unique pairs with finite distances
+pairs <- which(
+  upper.tri(metabolic_symmetric2) &
+  is.finite(metabolic_symmetric2), 
+  arr.ind = TRUE
+)
+
+# Extract distances
+d <- metabolic_symmetric2[pairs]
+
+# Function to calculate the test statistic
+test.stat <- function(g) {
+
+  same <- g[pairs[, 1]] == g[pairs[, 2]]
+
+  mean(d[same]) - mean(d[!same])
+}
+
+# Observed test statistic
+observed.m <- test.stat(chronogroups)
+
+# Perform 9,999 permutations
+permuted.m <- replicate(
+  9999,
+  test.stat(sample(chronogroups))
+)
+
+# Calculate one-sided p-value
+p_value.m <- (sum(abs(permuted.m) >= abs(observed.m)) + 1) / 10000
+
+observed.m
+p_value.m
+```
+
+The observed statistic, -44843.4, indicates that amphitheaters constructed during the same period are, on average, closer together. The observed p-value, 0.0193, indicates a significance level of 98%.  
+
+Plot the results of the permutation test. 
+
+```{r}
+ggplot(data.frame(statistic = permuted.m),
+       aes(x = statistic)) +
+  geom_histogram(
+    bins = 40,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = observed.m,
+    color = "red",
+    linewidth = 1
+  ) +
+  labs(
+    title = "Permutation Test: Chronology and Metabolic Distance",
+    x = "Difference in Mean Metabolic Distance (km)",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+Create a matrix of the metabolic distances between unknown and known amphitheaters.
+```{r}
+D.metabolic_unknown <- metabolic_symmetric[unknown, known, drop = FALSE]
+```
+
+Predict the periods using the prediction function.
+
+```{r}
+predictions_metabolic <- lapply(
+  seq_len(nrow(D.metabolic_unknown)),
+  function(i) {
+    predict_period(
+      d = D.metabolic_unknown[i, ],
+      groups = known_groups,
+      k = 5,
+      alpha = 2
+    )
+  }
+)
+
+predictions_metabolic <- bind_rows(predictions_metabolic)
+```
+
+Add the predicted periods to the dataset.
+
+```{r}
+amph_sf$metabolic_prediction <- NA_character_
+
+amph_sf$metabolic_prediction[unknown] <-
+  predictions_metabolic$predicted
+
+amph_sf$metabolic_confidence <- NA_real_
+
+amph_sf$metabolic_confidence[unknown] <-
+  predictions_metabolic$confidence
+
+```
+
+Plot the predictions.
+
+```{r}
+ggplot() +
+  geom_sf(data = map,
+          fill = "lightgrey",
+          color = "grey50") +
+  geom_sf(
+    data = amph_sf %>% filter(!is.na(metabolic_prediction)),
+    aes(color = metabolic_prediction),
+    size = 2.5
+  ) +
+  scale_color_viridis_d(option = "turbo", na.value = "grey40") +
+  labs(
+    title = "Metabolic Predicted Chronology of Imperial Amphitheatres",
+    color = "Chronological Group"
+  ) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  labs(
+    x = "Easting (m)",
+    y = "Northing (m)",
+  ) +
+  theme_minimal()
+```
+

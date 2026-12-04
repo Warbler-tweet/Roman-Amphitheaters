@@ -1,0 +1,258 @@
+build simple feature network of the roads vectors.
+
+```{r}
+network <- as_sfnetwork(
+  roads,
+  directed = FALSE
+)
+```
+
+Compute the travel time for each edge in the network.
+
+```{r}
+network <- network %>%
+  activate("edges") %>%
+  mutate(
+    length_km = as.numeric(edge_length()) / 1000,
+  )
+```
+
+Find the nearest network node to each amphitheater.
+
+```{r}
+nodes_sf <- network %>%
+  activate("nodes") %>%
+  st_as_sf()
+
+nearest_nodes <- st_nearest_feature(
+  amph_sf,
+  nodes_sf
+)
+```
+
+Calculate the shortest travel time between every pair of roman amphitheaters. Change the network to an igraph object to compute shortest travel times. 
+
+```{r}
+graph <- network %>%
+  activate("edges") %>%
+  as.igraph()
+
+unique_nodes <- unique(nearest_nodes)
+
+dist_unique <- igraph::distances(
+  graph,
+  v = unique_nodes,
+  to = unique_nodes,
+  weights = igraph::E(graph)$length_km 
+)
+
+# Expand back to all amphitheaters
+idx <- match(nearest_nodes, unique_nodes)
+
+travel_distances <- dist_unique[idx, idx, drop = FALSE] 
+```
+
+Compare the travel distances by road to the euclidean distances.
+
+```{r}
+plot(
+  euclidean_distances[upper.tri(euclidean_distances)],
+  travel_distances[upper.tri(travel_distances)],
+  xlab = "Euclidean distance (km)",
+  ylab = "Shortest Road Network Distance (km)",
+  pch = 19
+)
+
+abline(a = 0, b = 1, col = "red")
+```
+
+Build dataset for travel distances between each pair of amphitheaters.
+
+```{r}
+
+pairs_distances <- which(
+  upper.tri(travel_distances),
+  arr.ind = TRUE
+)
+
+travel_distances_df <- data.frame(
+  amph1 = pairs_distances[, 1],
+  amph2 = pairs_distances[, 2],
+  travel_distances = travel_distances[pairs_distances],
+  chrono1 = chronogroups[pairs_distances[, 1]],
+  chrono2 = chronogroups[pairs_distances[, 2]]
+)
+
+# Remove disconnected routes and missing chronology
+travel_distances_df <- travel_distances_df %>%
+  filter(
+    is.finite(travel_distances),
+    !is.na(chrono1),
+    !is.na(chrono2)
+  )
+```
+
+Create identifier for same and different chronological groups.
+
+```{r}
+travel_distances_df <- travel_distances_df %>%
+  mutate(
+    same_group = if_else(
+      chrono1 == chrono2,
+      "Same chrono group",
+      "Different chrono groups"
+    )
+  )
+```
+
+compute the summary statistics for mean and median roads travel distances between amphitheaters of same group and different group.
+
+```{r}
+travel_distances_df %>%
+  group_by(same_group) %>%
+  summarise(
+    n = n(),
+    mean_length = mean(travel_distances),
+    median_length = median(travel_distances),
+    sd_length = sd(travel_distances)
+  )
+```
+
+Plot the summary statistics.
+
+```{r}
+ggplot(travel_distances_df,
+       aes(x = same_group,
+           y = travel_distances,
+           fill = same_group)) +
+  geom_boxplot() +
+  labs(
+    x = "Chronological relationship",
+    y = "Network travel distances (km)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+
+
+Since the dataset contains pairwise travel times, the observations are not statistically independent. We use a permutation test to determine if average road-network travel times are statistically significant between amphitheaters of different chronological periods.
+
+```{r}
+# subset the travel distance matrix to only include amphitheaters with known chronogroup
+travel_distances2 <- travel_distances[not_imperial, not_imperial, drop = FALSE]
+
+
+set.seed(123)
+
+pairs <- which(
+  upper.tri(travel_distances2) & is.finite(travel_distances2),
+  arr.ind = TRUE
+)
+
+times <- travel_distances2[pairs]
+
+test_stat <- function(labels) {
+  same <- labels[pairs[, 1]] == labels[pairs[, 2]]
+  mean(times[same]) - mean(times[!same])
+}
+
+observed.r <- test_stat(chronogroups)
+
+permuted.r <- replicate(9999, test_stat(sample(chronogroups)))
+
+p_value.r <- (sum(abs(permuted.r) >= abs(observed.r)) + 1) / 10000
+
+observed.r
+p_value.r
+```
+The observed statistic, -105.2, indicates that amphitheaters constructed during the same period are, on average, closer together. The observed p-value, 0.0022, indicates a significance level of 99%.  
+
+Plot the results of the permutation test. 
+
+```{r}
+ggplot(data.frame(statistic = permuted.r),
+       aes(x = statistic)) +
+  geom_histogram(
+    bins = 40,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = observed.r,
+    color = "red",
+    linewidth = 1
+  ) +
+  labs(
+    title = "Permutation Test: Chronology and Travel Distance",
+    x = "Difference in Mean Travel Distance (km)",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+
+Create a matrix of the roads travel distances between unknown and known amphitheaters.
+```{r}
+D.roads_unknown <- travel_distances[unknown, known, drop = FALSE]
+```
+
+Predict the periods using the prediction function.
+
+```{r}
+predictions_travel <- lapply(
+  seq_len(nrow(D.roads_unknown)),
+  function(i) {
+    predict_period(
+      d = D.roads_unknown[i, ],
+      groups = known_groups,
+      k = 5,
+      alpha = 2
+    )
+  }
+)
+
+predictions_travel <- bind_rows(predictions_travel)
+```
+
+Add the predicted periods to the dataset.
+
+```{r}
+amph_sf$roads_prediction <- NA_character_
+
+amph_sf$roads_prediction[unknown] <-
+  predictions_travel$predicted
+
+amph_sf$roads_confidence <- NA_real_
+
+amph_sf$roads_confidence[unknown] <-
+  predictions_travel$confidence
+```
+
+Plot the predictions.
+
+```{r}
+ggplot() +
+  geom_sf(data = map,
+          fill = "lightgrey",
+          color = "grey50") +
+  geom_sf(
+    data = amph_sf %>% filter(!is.na(roads_prediction)),
+    aes(color = roads_prediction),
+    size = 2.5
+  ) +
+  scale_color_viridis_d(option = "turbo", na.value = "grey40") +
+  labs(
+    title = "Road Network Predicted Chronology of Imperial Amphitheatres",
+    color = "Chronological Group"
+  ) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  labs(
+    x = "Easting (m)",
+    y = "Northing (m)",
+  ) +
+  theme_minimal()
+```
+

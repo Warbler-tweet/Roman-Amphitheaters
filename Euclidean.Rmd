@@ -1,0 +1,180 @@
+Euclidean distances between amphitheaters are computed and analysed 
+to see if amphitheaters of the same period are geographically closer than
+those of different periods.
+
+```{r}
+euclidean_distances <- as.matrix(st_distance(amph_sf)) / 1000
+units(euclidean_distances) <- NULL
+D.euclid <- euclidean_distances[not_imperial, not_imperial]
+upper.euclid <- upper.tri(D.euclid)
+distance_euclid <- data.frame(
+  distance = D.euclid[upper.euclid],
+  same_group = same_group[upper.euclid]
+)
+distance_euclid$group <- ifelse(
+  distance_euclid$same_group,
+  "Same period",
+  "Different period"
+)
+```
+
+Summary statistics are computed.
+
+```{r}
+euclid.summary <- distance_euclid %>%
+  group_by(group) %>%
+  summarise(
+    n_pairs = n(),
+    mean_distance = mean(distance),
+    median_distance = median(distance),
+    sd_distance = sd(distance),
+    .groups = "drop"
+  )
+
+euclid.summary
+```
+
+A boxplot demonstrates the summary statistics.
+
+```{r}
+ggplot(distance_euclid, aes(x = group, y = distance,
+                          fill = group)) +
+  geom_boxplot() +
+  labs(
+    title = "Euclidean Distances Between Amphitheatres",
+    x = "",
+    y = "Distance (km)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+Since the dataset contains pairwise distances, the observations are not statistically independent. We use permutation method to test whether the amphitheater distances between the same
+periods are significantly different from those between different periods. 
+
+
+```{r}
+set.seed(123)
+
+pairs <- which(
+  upper.tri(D.euclid) & is.finite(D.euclid),
+  arr.ind = TRUE
+)
+
+distances <- D.euclid[pairs]
+
+test_stat <- function(labels) {
+
+  same <- labels[pairs[, 1]] == labels[pairs[, 2]]
+
+  mean(distances[same]) -
+    mean(distances[!same])
+}
+
+observed.e <- test_stat(known_groups)
+
+permuted_euclidean <- replicate(
+  9999,
+  test_stat(sample(known_groups))
+)
+
+p_value.e <- (
+  sum(permuted_euclidean <= observed.e) + 1
+) / 10000
+
+observed.e
+p_value.e
+```
+The observed statistic, -93.7, indicates that amphitheaters constructed during the same period are, on average, closer together. The observed p-value, 0.0016, indicates a significance level of 99%.  
+
+Plot the results of the permutation test. 
+```{r}
+ggplot(data.frame(statistic = permuted_euclidean),
+       aes(x = statistic)) +
+  geom_histogram(
+    bins = 40,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = observed.e,
+    color = "red",
+    linewidth = 1.2
+  ) +
+  labs(
+    title = "Euclidean Distance Permutation Test",
+    subtitle = paste("p-value =", p_value.e),
+    x = "Mean within-period minus between-period distance (km)",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+Since the permutation test revealed a significant result, we can infer the unknown
+amphitheaters periods.
+
+Create a matrix of the distances between unknown and known amphitheaters.
+```{r}
+D.euclidean_unknown <- euclidean_distances[
+  unknown, known, drop = FALSE
+]
+```
+
+Predict the periods using the prediction function.
+
+```{r}
+predictions_euclidean <- lapply(
+  seq_len(nrow(D.euclidean_unknown)),
+  function(i) {
+    predict_period(
+      d = D.euclidean_unknown[i, ],
+      groups = known_groups,
+      k = 5,
+      alpha = 2
+    )
+  }
+)
+
+predictions_euclidean <- bind_rows(predictions_euclidean)
+```
+
+Add the predicted periods to the dataset.
+
+```{r}
+amph_sf$euclidean_prediction <- NA_character_
+
+amph_sf$euclidean_prediction[unknown] <-
+  predictions_euclidean$predicted
+
+amph_sf$euclidean_confidence <- NA_real_
+
+amph_sf$euclidean_confidence[unknown] <-
+  predictions_euclidean$confidence
+```
+
+Plot the predictions.
+
+```{r}
+ggplot() +
+  geom_sf(data = map,
+          fill = "lightgrey",
+          color = "grey50") +
+  geom_sf(
+    data = amph_sf %>% filter(!is.na(euclidean_prediction)),
+    aes(color = euclidean_prediction),
+    size = 2.5
+  ) +
+  scale_color_viridis_d(option = "turbo", na.value = "grey40") +
+  labs(
+    title = "Euclidean Predicted Chronology of Imperial Amphitheatres",
+    color = "Chronological Group"
+  ) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  labs(
+    x = "Easting (m)",
+    y = "Northing (m)",
+  ) +
+  theme_minimal()
+```

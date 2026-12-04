@@ -1,0 +1,287 @@
+Surface distances between amphitheaters are computed and analysed 
+to see if amphitheaters of the same period are geographically closer than
+those of different periods.
+
+```{r}
+dem_study_r <- raster::raster(dem_study)
+
+valid.cells <- which(
+  !is.na(raster::values(dem_study_r))
+)
+
+adj <- raster::adjacent(
+  dem_study_r,
+  cells = valid.cells,
+  target = valid.cells,
+  pairs = TRUE,
+  directions = 8
+)
+```
+
+Calculate the horizontal Euclidean distance between centres of adjacent raster cells.
+
+```{r}
+xy1 <- xyFromCell(dem_study_r, adj[, 1])
+xy2 <- xyFromCell(dem_study_r, adj[, 2])
+
+dh <- sqrt(
+  (xy2[, 1] - xy1[, 1])^2 +
+  (xy2[, 2] - xy1[, 2])^2
+)
+```
+
+Calculate the vertical elevation difference between each pair of adjacent raster cells.
+
+```{r}
+elev <- values(dem_study_r)
+
+dv <- elev[adj[, 2]] - elev[adj[, 1]]
+```
+
+Calculate the three-dimensional Euclidean distances, accounting for elevation.
+
+```{r}
+distance.km <- sqrt(dh^2 + dv^2) / 1000
+```
+
+Construct the transition matrix representing connectivity with values inverse to their 3D-distance in KM.
+
+```{r}
+distance.tr <- transition(
+  dem_study_r,
+  transitionFunction = function(x) 1,
+  directions = 8,
+  symm = TRUE
+)
+
+distance.tr[adj] <- 1 / distance.km
+```
+
+Compute the least cost surface distances between connected cells.
+
+```{r}
+amph_coordinates <- st_coordinates(
+  amph_sf
+)
+
+surface_distances <- costDistance(
+  distance.tr,
+  amph_coordinates,
+  amph_coordinates
+)
+
+
+```
+
+Compare the surface distances to the euclidean distances.
+
+```{r}
+plot(
+  euclidean_distances[upper.tri(euclidean_distances)],
+  surface_distances[upper.tri(surface_distances)],
+  xlab = "Euclidean distance (km)",
+  ylab = "Least-cost surface distance (km)",
+  pch = 19
+)
+
+abline(a = 0, b = 1, col = "red")
+```
+Build dataset for surface distances between each pair of amphitheaters.
+
+```{r}
+pairs_surfaces <- which(
+  upper.tri(surface_distances),
+  arr.ind = TRUE
+)
+
+surface_distances_df <- data.frame(
+  amph1 = pairs_surfaces[, 1],
+  amph2 = pairs_surfaces[, 2],
+  surface_distances = surface_distances[pairs_surfaces],
+  chrono1 = chronogroups[pairs_surfaces[, 1]],
+  chrono2 = chronogroups[pairs_surfaces[, 2]]
+)
+
+surface_distances_df <- surface_distances_df %>%
+  filter(
+    is.finite(surface_distances),
+    !is.na(chrono1),
+    !is.na(chrono2)
+  )
+```
+
+Create identifier for same and different chronological groups.
+Compute the summary statistics for mean and median hours between amphitheaters of same group and different group.
+
+```{r}
+surface_distances_df <- surface_distances_df %>%
+  mutate(
+    same_group = if_else(
+      chrono1 == chrono2,
+      "Same chrono group",
+      "Different chrono groups"
+    )
+  )
+
+surface_distances_df %>%
+  group_by(same_group) %>%
+  summarise(
+    n = n(),
+    mean_length = mean(surface_distances),
+    median_length = median(surface_distances),
+    sd_length = sd(surface_distances)
+  )
+
+```
+
+Plot the summary statistics.
+
+```{r}
+ggplot(surface_distances_df,
+       aes(x = same_group,
+           y = surface_distances,
+           fill = same_group)) +
+  geom_boxplot() +
+  labs(
+    x = "Chronological relationship",
+    y = "Surface travel distances (km)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+Since the dataset contains pairwise travel times, the observations are not statistically independent. We use a permutation test to determine if average surface distances are statistically significant between amphitheaters of different chronological periods.
+
+
+```{r}
+set.seed(123)
+surface_distances2 <- surface_distances[not_imperial, not_imperial, drop = FALSE]
+
+# Identify unique pairs with finite distances
+pairs <- which(
+  upper.tri(surface_distances2) &
+  is.finite(surface_distances2), 
+  arr.ind = TRUE
+)
+
+# Extract distances
+d <- surface_distances2[pairs]
+
+# Function to calculate the test statistic
+test.stat <- function(g) {
+
+  same <- g[pairs[, 1]] == g[pairs[, 2]]
+
+  mean(d[same]) - mean(d[!same])
+}
+
+# Observed test statistic
+observed.s <- test.stat(chronogroups)
+
+# Perform 9,999 permutations
+permuted.s <- replicate(
+  9999,
+  test.stat(sample(chronogroups))
+)
+
+# Calculate one-sided p-value
+p_value.s <- (sum(abs(permuted.s) >= abs(observed.s)) + 1) / 10000
+
+observed.s
+p_value.s
+```
+
+The observed statistic, -358.1, indicates that amphitheaters constructed during the same period are, on average, closer together. The observed p-value, 0.0022, indicates a significance level of 98%.  
+
+Plot the results of the permutation test. 
+
+
+```{r}
+ggplot(data.frame(statistic = permuted.s),
+       aes(x = statistic)) +
+  geom_histogram(
+    bins = 40,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = observed.s,
+    color = "red",
+    linewidth = 1
+  ) +
+  labs(
+    title = "Permutation Test: Chronology and Surface Distance",
+    x = "Difference in Mean Surface Distance (km)",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+```
+
+
+Create a matrix of the surface distances between unknown and known amphitheaters.
+```{r}
+
+D.surface_unknown <- surface_distances[unknown, known, drop = FALSE]
+
+```
+
+Predict the periods using the prediction function.
+
+```{r}
+predictions_surface <- lapply(
+  seq_len(nrow(D.surface_unknown)),
+  function(i) {
+    predict_period(
+      d = D.surface_unknown[i, ],
+      groups = known_groups,
+      k = 5,
+      alpha = 2
+    )
+  }
+)
+
+predictions_surface <- bind_rows(predictions_surface)
+```
+
+Add the predicted periods to the dataset.
+
+```{r}
+amph_sf$surface_prediction <- NA_character_
+
+amph_sf$surface_prediction[unknown] <-
+  predictions_surface$predicted
+
+amph_sf$surface_confidence <- NA_real_
+
+amph_sf$surface_confidence[unknown] <-
+  predictions_surface$confidence
+
+```
+
+Plot the predictions.
+
+```{r}
+ggplot() +
+  geom_sf(data = map,
+          fill = "lightgrey",
+          color = "grey50") +
+  geom_sf(
+    data = amph_sf %>% filter(!is.na(surface_prediction)),
+    aes(color = surface_prediction),
+    size = 2.5
+  ) +
+  scale_color_viridis_d(option = "turbo", na.value = "grey40") +
+  labs(
+    title = "Surface Predicted Chronology of Imperial Amphitheatres",
+    color = "Chronological Group"
+  ) +
+  coord_sf(
+    crs = st_crs(3035),
+    datum = st_crs(3035)
+  ) +
+  labs(
+    x = "Easting (m)",
+    y = "Northing (m)",
+  ) +
+  theme_minimal()
+```
